@@ -121,11 +121,18 @@
 
 {% macro redshift__get_columns_in_relation(relation) -%}
   {# relation from temp tables does not have a database or schema. #}
-  {# use legacy pattern until SHOW COLUMNS supports temp tables #}
+  {# SHOW COLUMNS does not support temp tables. #}
 
   {% if redshift__use_show_apis() and relation.database and relation.schema %}
+    {% do log("get_columns_in_relation: using SHOW COLUMNS path for " ~ relation, info=True) %}
     {{ return(redshift__get_columns_in_relation_show(relation)) }}
+  {% elif redshift__use_show_apis() %}
+    {# temp table in datasharing mode: legacy information_schema may not see the #}
+    {# table when running in a consumer namespace, so query SVV_COLUMNS instead. #}
+    {% do log("get_columns_in_relation: using SVV_COLUMNS (temp table) path for " ~ relation.identifier, info=True) %}
+    {{ return(redshift__get_columns_in_temp_relation(relation)) }}
   {% else %}
+    {% do log("get_columns_in_relation: using legacy path for " ~ relation, info=True) %}
     {{ return(redshift__get_columns_in_relation_legacy(relation)) }}
   {% endif %}
 {% endmacro %}
@@ -149,6 +156,18 @@
       )) %}
     {% endif %}
   {% endfor %}
+  {{ return(columns) }}
+{% endmacro %}
+
+
+{% macro redshift__get_columns_in_temp_relation(relation) -%}
+  {# Temp tables are not visible in catalog views (SVV_COLUMNS, information_schema) #}
+  {# when connected to a datashare consumer database. Use the Python adapter method #}
+  {# which queries the table directly via SELECT ... LIMIT 0 and reads column #}
+  {# metadata from the cursor description. #}
+  {% do log("get_columns_in_temp_relation: querying cursor description for " ~ relation.identifier, info=True) %}
+  {% set columns = adapter.get_columns_in_temp_table(relation) %}
+  {% do log("get_columns_in_temp_relation result: " ~ columns, info=True) %}
   {{ return(columns) }}
 {% endmacro %}
 
